@@ -12,7 +12,10 @@ import { WorkoutSummaryModal } from "./components/WorkoutSummaryModal";
 import type {
   AppTab,
   ExerciseDef,
+  PlannedWorkout,
   UserPrefs,
+  WeekdayKey,
+  WeeklySplit,
   WeightUnit,
   WorkoutDraft,
   WorkoutExercise,
@@ -47,6 +50,12 @@ export default function App() {
   const [activeWorkout, setActiveWorkout] = useState<WorkoutDraft | null>(() =>
     storage.getDraft()
   );
+  const [plannedWorkouts, setPlannedWorkouts] = useState<PlannedWorkout[]>(() =>
+    storage.getPlannedWorkouts()
+  );
+  const [splits, setSplits] = useState<WeeklySplit[]>(() =>
+    storage.getSplits()
+  );
   const [activeTab, setActiveTab] = useState<AppTab>("home");
   const [inWorkout, setInWorkout] = useState(false);
 
@@ -76,6 +85,14 @@ export default function App() {
   useEffect(() => {
     storage.savePrefs(prefs);
   }, [prefs]);
+
+  useEffect(() => {
+    storage.savePlannedWorkouts(plannedWorkouts);
+  }, [plannedWorkouts]);
+
+  useEffect(() => {
+    storage.saveSplits(splits);
+  }, [splits]);
 
   const showToast = useCallback((message: string) => {
     const id = uid("toast");
@@ -193,6 +210,138 @@ export default function App() {
   const handleStartPlan = (plan: WorkoutPlanTemplate) => {
     createNewWorkout(plan.exerciseIds, plan.name);
     showToast(`Started "${plan.name}"`);
+  };
+
+  const handleSavePlannedWorkout = (workout: PlannedWorkout) => {
+    setPlannedWorkouts((prev) => {
+      const exists = prev.some((w) => w.id === workout.id);
+      if (exists) {
+        return prev.map((w) => (w.id === workout.id ? workout : w));
+      }
+      return [...prev, workout];
+    });
+    showToast(`Saved "${workout.name}"`);
+  };
+
+  const handleDeletePlannedWorkout = (workoutId: string) => {
+    if (!window.confirm("Delete this planned workout?")) return;
+    setPlannedWorkouts((prev) => prev.filter((w) => w.id !== workoutId));
+    setSplits((prev) =>
+      prev.map((split) => {
+        const nextSchedule = { ...split.schedule };
+        (Object.keys(nextSchedule) as WeekdayKey[]).forEach((day) => {
+          if (nextSchedule[day] === workoutId) nextSchedule[day] = null;
+        });
+        return { ...split, schedule: nextSchedule };
+      })
+    );
+    showToast("Workout deleted");
+  };
+
+  const handleStartPlannedWorkout = (workout: PlannedWorkout) => {
+    const built: WorkoutExercise[] = [];
+    for (const item of workout.exercises) {
+      const def = allExercises.find((e) => e.id === item.exerciseId);
+      if (!def) continue;
+      const last = getLastPerformed(history, def.id);
+      const sets: WorkoutSet[] = Array.from(
+        { length: Math.max(1, item.sets) },
+        (_, idx) => {
+          const prevSet = last?.sets[idx] ?? last?.sets[last.sets.length - 1];
+          const weight = prevSet
+            ? prevSet.weight === ""
+              ? ""
+              : convertWeight(prevSet.weight, last!.unit, unit)
+            : def.type === "bodyweight"
+              ? 0
+              : unit === "lb"
+                ? def.defaultWeightLb || 20
+                : def.defaultWeightKg || 10;
+          return {
+            id: uid("set"),
+            weight,
+            reps: item.reps,
+            completed: false
+          };
+        }
+      );
+      built.push({
+        id: uid("ex"),
+        exerciseId: def.id,
+        name: def.name,
+        muscleGroup: def.muscleGroup,
+        equipment: def.equipment,
+        type: def.type,
+        icon: def.icon,
+        sets
+      });
+    }
+
+    setActiveWorkout({
+      id: uid("workout"),
+      name: workout.name,
+      startedAt: Date.now(),
+      unit,
+      notes: "",
+      exercises: built
+    });
+    setInWorkout(true);
+    window.scrollTo({ top: 0 });
+    showToast(`Started "${workout.name}"`);
+  };
+
+  const handleCreateSplit = (name: string) => {
+    const next: WeeklySplit = {
+      id: uid("split"),
+      name,
+      schedule: {
+        mon: null,
+        tue: null,
+        wed: null,
+        thu: null,
+        fri: null,
+        sat: null,
+        sun: null
+      }
+    };
+    setSplits((prev) => [...prev, next]);
+    if (!prefs.activeSplitId) {
+      setPrefs((prev) => ({ ...prev, activeSplitId: next.id }));
+    }
+    showToast(`Created split "${name}"`);
+  };
+
+  const handleSetActiveSplit = (splitId: string | null) => {
+    setPrefs((prev) => ({ ...prev, activeSplitId: splitId }));
+    if (splitId) {
+      const target = splits.find((s) => s.id === splitId);
+      if (target) showToast(`Applied "${target.name}" to dashboard`);
+    } else {
+      showToast("Cleared active split");
+    }
+  };
+
+  const handleDeleteSplit = (splitId: string) => {
+    if (!window.confirm("Delete this weekly split?")) return;
+    setSplits((prev) => prev.filter((s) => s.id !== splitId));
+    if (prefs.activeSplitId === splitId) {
+      setPrefs((prev) => ({ ...prev, activeSplitId: null }));
+    }
+    showToast("Split deleted");
+  };
+
+  const handleAssignDay = (
+    splitId: string,
+    day: WeekdayKey,
+    workoutId: string | null
+  ) => {
+    setSplits((prev) =>
+      prev.map((s) =>
+        s.id === splitId
+          ? { ...s, schedule: { ...s.schedule, [day]: workoutId } }
+          : s
+      )
+    );
   };
 
   const handleStartWithExercise = (exerciseId: string) => {
@@ -470,6 +619,17 @@ export default function App() {
           <PlanView
             starterPlans={STARTER_PLANS}
             exercises={allExercises}
+            plannedWorkouts={plannedWorkouts}
+            splits={splits}
+            activeSplitId={prefs.activeSplitId ?? null}
+            onSetActiveSplit={handleSetActiveSplit}
+            onSavePlannedWorkout={handleSavePlannedWorkout}
+            onDeletePlannedWorkout={handleDeletePlannedWorkout}
+            onStartPlannedWorkout={handleStartPlannedWorkout}
+            onCreateSplit={handleCreateSplit}
+            onDeleteSplit={handleDeleteSplit}
+            onAssignDay={handleAssignDay}
+            onCreateCustomExercise={handleCreateCustomExercise}
             onStartPlan={handleStartPlan}
             onStartWithExercise={handleStartWithExercise}
             onOpenNewWorkout={handleQuickAdd}
@@ -499,9 +659,12 @@ export default function App() {
             history={history}
             activeWorkout={activeWorkout}
             allExercises={allExercises}
-            starterPlans={STARTER_PLANS}
+            activeSplit={
+              splits.find((s) => s.id === prefs.activeSplitId) ?? null
+            }
+            plannedWorkouts={plannedWorkouts}
             onResumeWorkout={() => setInWorkout(true)}
-            onStartPlan={handleStartPlan}
+            onStartPlannedWorkout={handleStartPlannedWorkout}
             onStartWithExercise={handleStartWithExercise}
             onOpenPlanTab={() => handleSelectTab("plan")}
             onOpenProfileTab={() => handleSelectTab("profile")}

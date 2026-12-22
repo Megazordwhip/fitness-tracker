@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
-import { Dumbbell, Play } from "lucide-react";
+import { Calendar, Dumbbell, Play } from "lucide-react";
 import type {
   ExerciseDef,
+  PlannedWorkout,
   UserPrefs,
+  WeekdayKey,
+  WeeklySplit,
   WorkoutDraft,
-  WorkoutPlanTemplate,
   WorkoutRecord
 } from "../types";
 import {
@@ -15,14 +17,25 @@ import {
 import { ProgressRing } from "./ProgressRing";
 import { ExerciseIcon } from "./ExerciseIcon";
 
+const JS_DAY_TO_KEY: Record<number, WeekdayKey> = {
+  0: "sun",
+  1: "mon",
+  2: "tue",
+  3: "wed",
+  4: "thu",
+  5: "fri",
+  6: "sat"
+};
+
 interface HomeViewProps {
   prefs: UserPrefs;
   history: WorkoutRecord[];
   activeWorkout: WorkoutDraft | null;
   allExercises: ExerciseDef[];
-  starterPlans: WorkoutPlanTemplate[];
+  activeSplit: WeeklySplit | null;
+  plannedWorkouts: PlannedWorkout[];
   onResumeWorkout: () => void;
-  onStartPlan: (plan: WorkoutPlanTemplate) => void;
+  onStartPlannedWorkout: (workout: PlannedWorkout) => void;
   onStartWithExercise: (exerciseId: string) => void;
   onOpenPlanTab: () => void;
   onOpenProfileTab: () => void;
@@ -33,9 +46,10 @@ export function HomeView({
   history,
   activeWorkout,
   allExercises,
-  starterPlans,
+  activeSplit,
+  plannedWorkouts,
   onResumeWorkout,
-  onStartPlan,
+  onStartPlannedWorkout,
   onStartWithExercise,
   onOpenPlanTab,
   onOpenProfileTab
@@ -62,11 +76,22 @@ export function HomeView({
     });
   }, [today, history]);
 
-  const selectedDayTs = useMemo(() => {
+  const selectedDate = useMemo(() => {
     const d = new Date(today);
     d.setDate(today.getDate() + selectedOffset);
-    return d.getTime();
+    return d;
   }, [today, selectedOffset]);
+  const selectedDayTs = selectedDate.getTime();
+  const selectedWeekdayKey = JS_DAY_TO_KEY[selectedDate.getDay()];
+  const selectedWeekdayName = selectedDate.toLocaleDateString(undefined, {
+    weekday: "long"
+  });
+
+  // Scheduled workout from the applied weekly split
+  const scheduledWorkoutId = activeSplit?.schedule[selectedWeekdayKey] ?? null;
+  const scheduledWorkout = scheduledWorkoutId
+    ? plannedWorkouts.find((w) => w.id === scheduledWorkoutId) ?? null
+    : null;
 
   // Weekly progress (last 7 days)
   const weeklyGoal = prefs.weeklyWorkoutGoal || 4;
@@ -111,11 +136,14 @@ export function HomeView({
     .map((p) => p[0]?.toUpperCase() || "")
     .join("");
 
-  const recommendedPlan = starterPlans[0];
-  const recommendedExercises = (recommendedPlan?.exerciseIds || [])
-    .map((id) => allExercises.find((e) => e.id === id))
-    .filter((e): e is ExerciseDef => Boolean(e))
-    .slice(0, 3);
+  const sectionHeading =
+    daySessions.length > 0
+      ? "Completed this day"
+      : scheduledWorkout
+        ? scheduledWorkout.name
+        : selectedOffset === 0
+          ? "Today's plan"
+          : `${selectedWeekdayName}'s plan`;
 
   return (
     <section className="view" aria-label="Home">
@@ -225,75 +253,45 @@ export function HomeView({
 
       <div className="section-block">
         <div className="section-header">
-          <h2 className="section-title">
-            {daySessions.length > 0 ? "Completed this day" : "Today's plan"}
-          </h2>
-          <button
-            type="button"
-            className="text-link-btn"
-            onClick={onOpenPlanTab}
-          >
-            See all
-          </button>
+          <h2 className="section-title">{sectionHeading}</h2>
+          {daySessions.length === 0 && scheduledWorkout ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => onStartPlannedWorkout(scheduledWorkout)}
+            >
+              <Play size={13} fill="currentColor" aria-hidden="true" />
+              Start
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="text-link-btn"
+              onClick={onOpenPlanTab}
+            >
+              {activeSplit ? "Edit split" : "Choose split"}
+            </button>
+          )}
         </div>
 
         <div className="plan-list">
-          {daySessions.length > 0
-            ? daySessions.flatMap((session) =>
-                session.exercises.slice(0, 4).map((ex) => {
-                  const avgReps =
-                    ex.sets.reduce((s, r) => s + (Number(r.reps) || 0), 0) /
-                    Math.max(1, ex.sets.length);
-                  const kcal = estimateExerciseCalories(
-                    ex.sets.length,
-                    avgReps,
-                    ex.type
-                  );
-                  return (
-                    <button
-                      key={`${session.id}_${ex.id}`}
-                      type="button"
-                      className="exercise-row-card"
-                      onClick={() => onStartWithExercise(ex.exerciseId)}
-                    >
-                      <span className="exercise-thumb" aria-hidden="true">
-                        <ExerciseIcon
-                          icon={ex.icon}
-                          name={ex.name}
-                          equipment={ex.equipment}
-                          muscleGroup={ex.muscleGroup}
-                        />
-                      </span>
-                      <div className="exercise-row-info">
-                        <span className="exercise-row-title">{ex.name}</span>
-                        <span className="exercise-row-meta tabular">
-                          {ex.sets.length} sets · {Math.round(avgReps)} reps
-                        </span>
-                      </div>
-                      <div className="exercise-row-right">
-                        <span className="exercise-row-stat tabular">{kcal}</span>
-                        <span className="exercise-row-unit">kcal</span>
-                      </div>
-                    </button>
-                  );
-                })
-              )
-            : recommendedExercises.map((ex) => {
+          {daySessions.length > 0 ? (
+            daySessions.flatMap((session) =>
+              session.exercises.slice(0, 4).map((ex) => {
+                const avgReps =
+                  ex.sets.reduce((s, r) => s + (Number(r.reps) || 0), 0) /
+                  Math.max(1, ex.sets.length);
                 const kcal = estimateExerciseCalories(
-                  3,
-                  ex.defaultReps,
+                  ex.sets.length,
+                  avgReps,
                   ex.type
                 );
                 return (
                   <button
-                    key={ex.id}
+                    key={`${session.id}_${ex.id}`}
                     type="button"
                     className="exercise-row-card"
-                    onClick={() =>
-                      recommendedPlan
-                        ? onStartPlan(recommendedPlan)
-                        : onStartWithExercise(ex.id)
-                    }
+                    onClick={() => onStartWithExercise(ex.exerciseId)}
                   >
                     <span className="exercise-thumb" aria-hidden="true">
                       <ExerciseIcon
@@ -306,7 +304,7 @@ export function HomeView({
                     <div className="exercise-row-info">
                       <span className="exercise-row-title">{ex.name}</span>
                       <span className="exercise-row-meta tabular">
-                        3 sets · {ex.defaultReps} reps
+                        {ex.sets.length} sets · {Math.round(avgReps)} reps
                       </span>
                     </div>
                     <div className="exercise-row-right">
@@ -315,7 +313,77 @@ export function HomeView({
                     </div>
                   </button>
                 );
-              })}
+              })
+            )
+          ) : scheduledWorkout ? (
+            scheduledWorkout.exercises.length === 0 ? (
+              <div className="empty-card empty-card-compact">
+                <p className="muted-sm">
+                  No exercises added to &ldquo;{scheduledWorkout.name}&rdquo; yet.
+                </p>
+              </div>
+            ) : (
+              scheduledWorkout.exercises.map((item) => {
+                const def = allExercises.find((e) => e.id === item.exerciseId);
+                if (!def) return null;
+                const kcal = estimateExerciseCalories(
+                  item.sets,
+                  item.reps,
+                  def.type
+                );
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="exercise-row-card"
+                    onClick={() => onStartPlannedWorkout(scheduledWorkout)}
+                  >
+                    <span className="exercise-thumb" aria-hidden="true">
+                      <ExerciseIcon
+                        icon={def.icon}
+                        name={def.name}
+                        equipment={def.equipment}
+                        muscleGroup={def.muscleGroup}
+                      />
+                    </span>
+                    <div className="exercise-row-info">
+                      <span className="exercise-row-title">{def.name}</span>
+                      <span className="exercise-row-meta tabular">
+                        {item.sets} sets · {item.reps} reps
+                      </span>
+                    </div>
+                    <div className="exercise-row-right">
+                      <span className="exercise-row-stat tabular">{kcal}</span>
+                      <span className="exercise-row-unit">kcal</span>
+                    </div>
+                  </button>
+                );
+              })
+            )
+          ) : activeSplit ? (
+            <div className="empty-card empty-card-compact">
+              <Calendar size={20} className="muted-icon" aria-hidden="true" />
+              <p className="muted-sm">
+                Rest day — no workout scheduled for {selectedWeekdayName} in{" "}
+                &ldquo;{activeSplit.name}&rdquo;.
+              </p>
+            </div>
+          ) : (
+            <div className="empty-card empty-card-compact">
+              <Calendar size={20} className="muted-icon" aria-hidden="true" />
+              <p className="muted-sm">
+                No weekly split applied yet. Create or select a split in Plan to
+                see your scheduled workouts here.
+              </p>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={onOpenPlanTab}
+              >
+                Open plan
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </section>

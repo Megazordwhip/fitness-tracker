@@ -108,6 +108,7 @@ export interface UserPrefs {
   dailyCalorieGoal?: number;
   dailyActiveMinutesGoal?: number;
   volumeGoalKg?: number;
+  activeSplitId?: string | null;
 }
 
 export interface WorkoutPlanTemplate {
@@ -123,4 +124,25 @@ export interface WorkoutMetrics {
   totalSets: number;
   completedSets: number;
   totalVolume: number;
+}
+
+export type WeekdayKey = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface PlannedExercise {
+  id: string;
+  exerciseId: string;
+  sets: number;
+  reps: number;
+}
+
+export interface PlannedWorkout {
+  id: string;
+  name: string;
+  exercises: PlannedExercise[];
+}
+
+export interface WeeklySplit {
+  id: string;
+  name: string;
+  schedule: Record<WeekdayKey, string | null>;
 }
